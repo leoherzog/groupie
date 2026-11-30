@@ -10,6 +10,7 @@
     #toast:empty { display: none; } /* don't render an empty card when there's no message */
     #toast :is(ins, del) { text-decoration: none; }
     header { display: flex; justify-content: space-between; align-items: center; }
+    @media (max-width: 576px) { #tabs { display: grid; grid-template-columns: 1fr 1fr; } } /* four tabs overflow a phone-width row */
   </style>
 </head>
 <body>
@@ -33,6 +34,7 @@
       <button type="button" data-tab="duplicate" class="outline"><span class="fa-solid fa-clone" aria-hidden="true"></span> Duplicate</button>
       <button type="button" data-tab="setting" class="outline"><span class="fa-solid fa-gear" aria-hidden="true"></span> Change Setting</button>
       <button type="button" data-tab="copy" class="outline"><span class="fa-solid fa-right-left" aria-hidden="true"></span> Copy All Settings</button>
+      <button type="button" data-tab="empty" class="outline"><span class="fa-solid fa-users-slash" aria-hidden="true"></span> Empty Group</button>
     </div>
 
     <!-- Tab 1: Duplicate the source group -->
@@ -46,6 +48,7 @@
       <label>New Group Description
         <textarea id="newGroupDescription" rows="3" placeholder="Description"></textarea>
       </label>
+      <label><input type="checkbox" id="copyMembers"> Copy Existing Members</label>
       <button id="dupSubmit" type="submit">Duplicate Group</button>
     </form>
 
@@ -69,6 +72,17 @@
       </label>
       <label><input type="checkbox" id="copyDescription" role="switch"> Also copy the group description</label>
       <button id="copySubmit" type="submit">Copy Settings</button>
+    </form>
+
+    <!-- Tab 4: Remove everyone with the chosen roles from the source group -->
+    <form id="emptierForm" data-panel="empty" hidden>
+      <fieldset>
+        <legend>Remove all</legend>
+        <label><input type="checkbox" name="emptyRole" value="MEMBER" checked> Members</label>
+        <label><input type="checkbox" name="emptyRole" value="MANAGER" checked> Managers</label>
+        <label><input type="checkbox" name="emptyRole" value="OWNER" checked> Owners</label>
+      </fieldset>
+      <button id="emptySubmit" type="submit">Empty Group</button>
     </form>
   </article>
 
@@ -177,7 +191,7 @@
   function showError(err) {
     console.error(err); toast(err.message || err, true);
     // A failed server call must never leave a control stuck in busy()/aria-busy.
-    [refresh, panelSubmit, copySubmit].forEach(ready);
+    [refresh, panelSubmit, copySubmit, emptySubmit].forEach(ready);
     verify(); // restores dupSubmit to the correct enabled/label state for the current fields
   }
 
@@ -193,12 +207,14 @@
         settingAnswer = $('settingAnswer'), panelSubmit = $('panelSubmit'),
         newGroupId = $('newGroupId'), newGroupName = $('newGroupName'),
         newGroupDescription = $('newGroupDescription'), dupSubmit = $('dupSubmit'),
+        copyMembers = $('copyMembers'),
         copyTo = $('copyTo'), copyDescription = $('copyDescription'), copySubmit = $('copySubmit'),
+        emptySubmit = $('emptySubmit'),
         SELECTS = [sourceGroup, copyTo];
 
   // Each button's markup is its canonical "ready" label; ready(btn) restores it.
   // (dupSubmit is excluded — verify() owns its label and enabled state.)
-  [refresh, panelSubmit, copySubmit].forEach(b => b.dataset.label = b.innerHTML);
+  [refresh, panelSubmit, copySubmit, emptySubmit].forEach(b => b.dataset.label = b.innerHTML);
 
   // ----- Tabs -----
   const TABS = document.querySelectorAll('#tabs button');
@@ -217,7 +233,7 @@
   function loadGroups() {
     busy(refresh, 'Refreshing…');
     busy(panelSubmit, 'Refreshing…'); busy(dupSubmit, 'Refreshing…');
-    busy(copySubmit, 'Refreshing…');
+    busy(copySubmit, 'Refreshing…'); busy(emptySubmit, 'Refreshing…');
     panelSettings = null;
     SELECTS.forEach(s => s.innerHTML = '<option>Loading…</option>');
     run('getAllGroups', renderGroups);
@@ -231,7 +247,7 @@
       const id = sanitizeForId(g.email);
       const aliases = g.aliases ? ' (' + g.aliases.join(', ') + ')' : '';
       return '<tr><td><strong>' + g.name + '</strong><br><small>' + g.email + aliases + '</small></td>'
-        + '<td>' + g.directMembersCount + '</td>'
+        + '<td id="' + id + '-count">' + g.directMembersCount + '</td>'
         + '<td><button id="' + id + '-button" class="contrast outline" disabled aria-busy="true">Loading…</button></td></tr>';
     }).join('');
     prefillDuplicator();        // verify() is the sole authority over dupSubmit's enabled state
@@ -239,6 +255,7 @@
     else ready(panelSubmit);
     if ($('tool-directory').open) { directoryLoaded = true; loadDirectory(); }
     ready(copySubmit);
+    ready(emptySubmit);
     ready(refresh);
   }
 
@@ -259,7 +276,10 @@
     verify();
   }
 
+  let duplicating = false; // verify() leaves dupSubmit alone until a duplicate and its member copy finish
+
   function verify() {
+    if (duplicating) return;
     let invalid = true, text = 'Duplicate Group';
     if (allGroups.some(g => g.email === newGroupId.value)) { text = 'ID Must Be Unique'; }
     else if (!ID_REGEX.test(newGroupId.value)) { text = 'Invalid Group ID'; }
@@ -276,13 +296,68 @@
 
   $('duplicatorForm').addEventListener('submit', e => {
     e.preventDefault();
+    const from = sourceGroup.value, to = newGroupId.value, withMembers = copyMembers.checked;
+    duplicating = true;
     busy(dupSubmit, 'Duplicating…'); busy(refresh, '<span class="fa-solid fa-arrows-rotate" aria-hidden="true"></span> Refreshing…');
-    run('copyGroup', () => {
-      toast('New group created!');
-      $('duplicatorForm').reset();
-      loadGroups();
-    }, sourceGroup.value, newGroupId.value, newGroupName.value, newGroupDescription.value);
+    // Once the group exists, every outcome goes through finishDuplicate so the new group shows up.
+    google.script.run
+      .withSuccessHandler(() => {
+        if (!withMembers) { finishDuplicate('New group created!'); return; }
+        busy(dupSubmit, 'Listing members…');
+        google.script.run
+          .withSuccessHandler(members => copyMembersTo(to, members))
+          .withFailureHandler(err => {
+            console.error(err);
+            finishDuplicate('Created ' + to + ', but listing the members to copy failed: ' + (err.message || err), true);
+          })
+          .listMembers(from);
+      })
+      .withFailureHandler(err => { duplicating = false; showError(err); })
+      .copyGroup(from, to, newGroupName.value, newGroupDescription.value);
   });
+
+  function finishDuplicate(message, isError) {
+    duplicating = false;
+    toast(message, isError);
+    $('duplicatorForm').reset();
+    loadGroups();
+  }
+
+  const plural = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
+
+  // One addMembers call at a time, started no faster than COPY_RATE members per second:
+  // half the Directory API's default quota of 2,400 queries per minute per user.
+  // addMembers backs off and retries throttled inserts itself.
+  const COPY_BATCH = 50, COPY_RATE = 20;
+
+  function copyMembersTo(group, members) {
+    if (!members.length) { finishDuplicate('New group created! The source group had no members to copy.'); return; }
+    let next = 0, added = 0;
+    const failed = [];
+    const step = () => {
+      const batch = members.slice(next, next += COPY_BATCH), started = Date.now();
+      busy(dupSubmit, 'Copying members… ' + (added + failed.length) + '/' + members.length);
+      google.script.run
+        .withSuccessHandler(result => {
+          added += result.added;
+          failed.push(...result.failed);
+          if (next < members.length) { setTimeout(step, started + batch.length / COPY_RATE * 1000 - Date.now()); return; }
+          if (!failed.length) { finishDuplicate('New group created with ' + plural(added, 'member') + ' copied!'); return; }
+          console.error('Members not copied:', failed);
+          const shown = failed.slice(0, 5).map(f => f.member + ' (' + f.reason + ')').join(', ');
+          const more = failed.length > 5 ? ', and ' + (failed.length - 5) + ' more listed in the console' : '';
+          finishDuplicate('Created ' + group + ' and copied ' + added + ' of ' + plural(members.length, 'member')
+            + '. Not copied: ' + shown + more + '.', true);
+        })
+        .withFailureHandler(err => {
+          console.error(err);
+          finishDuplicate('Created ' + group + ', but copying stopped after ' + added + ' of '
+            + plural(members.length, 'member') + ': ' + (err.message || err), true);
+        })
+        .addMembers(group, batch);
+    };
+    step();
+  }
 
   // ----- Tab 2: Change Setting -----
   // Fetches the source group's settings only when the tab is (or becomes) visible,
@@ -333,6 +408,51 @@
       toast('Success! Copied settings from ' + from + ' to ' + to + '.');
       ready(copySubmit);
     }, from, to, copyDescription.checked);
+  });
+
+  // ----- Tab 4: Empty Group -----
+  // A few removeMembers batches run at once to keep large groups quick while
+  // staying far below the Directory API's per-user rate limit.
+  const EMPTY_BATCH = 100, EMPTY_WORKERS = 3;
+
+  function adjustMemberCount(email, delta) {
+    const g = allGroups.find(g => g.email === email);
+    if (!g) return;
+    g.directMembersCount = Number(g.directMembersCount) + delta;
+    $(sanitizeForId(email) + '-count').textContent = g.directMembersCount;
+  }
+
+  $('emptierForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const group = sourceGroup.value;
+    const checked = [...document.querySelectorAll('[name="emptyRole"]:checked')];
+    if (!checked.length) { showError('Choose at least one role to remove'); return; }
+    const who = new Intl.ListFormat('en').format(checked.map(c => c.parentElement.textContent.trim().toLowerCase()));
+    busy(emptySubmit, 'Counting…');
+    run('listMemberIds', ids => {
+      if (!ids.length) { toast('No ' + who + ' to remove from ' + group + '.'); ready(emptySubmit); return; }
+      if (!confirm('Remove all ' + who + ' (' + ids.length + ') from ' + group + '? This cannot be undone.')) { ready(emptySubmit); return; }
+      let next = 0, removed = 0, failed = false;
+      const progress = () => busy(emptySubmit, 'Removing… ' + removed + '/' + ids.length);
+      // After a failure, in-flight batches still update the count but launch no more work
+      // and leave the button to showError().
+      const worker = () => {
+        if (failed || next >= ids.length) return;
+        const batch = ids.slice(next, next += EMPTY_BATCH);
+        google.script.run
+          .withSuccessHandler(() => {
+            removed += batch.length;
+            adjustMemberCount(group, -batch.length);
+            if (failed) return;
+            if (removed < ids.length) { progress(); worker(); }
+            else { toast('Removed all ' + who + ' (' + ids.length + ') from ' + group + '.'); ready(emptySubmit); }
+          })
+          .withFailureHandler(err => { failed = true; showError(err); })
+          .removeMembers(group, batch);
+      };
+      progress();
+      for (let i = 0; i < EMPTY_WORKERS; i++) worker();
+    }, group, checked.map(c => c.value));
   });
 
   // ----- Directory table -----

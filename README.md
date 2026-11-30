@@ -10,9 +10,10 @@ A single, modernized admin toolbox for **Google Groups for Workspace**.
 
 Groupie grabs every group on your domain and gives you one place to manage them:
 
-- **Duplicate** a group — spin up a new group that inherits all of an existing one's settings, with your own email, name, and description.
+- **Duplicate** a group — spin up a new group that inherits all of an existing one's settings, with your own email, name, and description. Optionally copy its members too. Each keeps their owner, manager, or member role, but email delivery preferences reset to the default.
 - **Change Setting** — pick a group, pick a single setting, and see its current and possible values before you change it.
 - **Copy All Settings** — overwrite every setting on a destination group with those of a source group, optionally including the description.
+- **Empty Group** — remove every member, manager, and/or owner from a group in one go, after confirming the count.
 - **Groups Directory** — a table of every group with its member count and a one-click toggle to list/unlist it from your domain's email autocomplete directory.
 
 ### Setup
@@ -47,6 +48,8 @@ The web app makes its API calls with **the visitor's** privileges, so each perso
 ### Updating
 
 When updates are released here on GitHub, copy the newer [`Code.gs`](https://raw.githubusercontent.com/leoherzog/groupie/main/Code.gs) and [`index.html`](https://raw.githubusercontent.com/leoherzog/groupie/main/index.html) into your project, then go to `Deploy` → `Manage deployments`. Click the `✏️ Edit` button on your deployment, choose `New version` under the `Version` dropdown, and click `Deploy`.
+
+If a new version needs more permissions, such as "Connect to an external service" for bulk member copies, Apps Script asks the next time the app is opened. Under Option A, open it yourself first so it keeps working for everyone else.
 
 - - -
 
